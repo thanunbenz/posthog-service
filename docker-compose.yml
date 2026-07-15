@@ -1,0 +1,26 @@
+# Standalone compose for local runs. In production, fold the `forwarder` service
+# into the PostHog compose project and route hooks.yourcompany.com to it via the
+# central front proxy (see DEPLOYMENT_PLAN / FORWARDER_PLAN).
+
+services:
+  forwarder:
+    build: .
+    env_file: .env
+    environment:
+      REDIS_URL: redis://redis:6379
+      PORT: "8080"
+    ports:
+      - "8080:8080"
+    depends_on:
+      - redis
+    restart: unless-stopped
+
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--appendonly", "yes"]
+    volumes:
+      - forwarder-redis:/data
+    restart: unless-stopped
+
+volumes:
+  forwarder-redis:
