@@ -62,6 +62,26 @@ stripe invoice.paid    -> 200 {"received":true,"duplicate":false,"type":"invoice
 
 The Stripe event is **deliberately** dead-lettered: identity resolution calls `stripe.customers.retrieve`, and with no `STRIPE_SECRET_KEY` it can't map the customer → so it lands in the DLQ instead of vanishing. That's the safety net working.
 
+### 2b. Prove idempotency (replay the SAME event)
+
+By default `send-stripe.mjs` mints a **random** event id, so running it twice sends two
+*different* events — that does **not** test idempotency. Pin the id with `EVENT_ID`:
+
+```bash
+ID="evt_idem_$(date +%s)"
+EVENT_ID="$ID" node scripts/send-stripe.mjs customer.subscription.created   # 1st
+EVENT_ID="$ID" node scripts/send-stripe.mjs customer.subscription.created   # replay
+```
+
+Verified output:
+
+```text
+1st   -> 200 {"received":true,"duplicate":false,...,"captured":1}
+replay-> 200 {"received":true,"duplicate":true,"type":"customer.subscription.created"}
+```
+
+The replay is deduped by event id — no second capture, exactly as a provider retry should behave.
+
 ### 3. Inspect the dead-letter queue
 
 ```bash
@@ -95,12 +115,30 @@ curl -s -H "x-admin-token: dev" http://localhost:8080/admin/dlq
    ```
 3. Set `STRIPE_WEBHOOK_SECRET` to **that** `whsec_xxxx`, and `STRIPE_SECRET_KEY=sk_test_...`, then restart the forwarder.
 4. Trigger an event: `stripe trigger checkout.session.completed`.
-5. To see a **resolved** payment (not dead-lettered), create a test customer that carries the mapping and trigger for it:
+5. To see a **resolved** payment (not dead-lettered), point the event at a customer that
+   actually carries the mapping. Either create one:
    ```bash
    stripe customers create --email dev@test.dev -d "metadata[clerkUserId]=user_local_1"
-   # then trigger an event referencing that customer (or use a test Checkout in the dashboard)
    ```
-   Now the payment attaches to `user_local_1` — the same person as the Clerk events.
+   …or aim at an existing real customer with `CUSTOMER` (no Stripe CLI needed):
+   ```bash
+   CUSTOMER=cus_XXXX node scripts/send-stripe.mjs customer.subscription.created
+   ```
+   With `STRIPE_SECRET_KEY` set, the forwarder does the real `customers.retrieve` →
+   `metadata.clerkUserId` lookup. Verified against live test data:
+   ```text
+   -> 200 {"received":true,"duplicate":false,"resolved":true,"captured":1}
+   # and in PostHog:  subscription_started   user_3FD1Uj97WXr70wRmUeo9fNO74mM
+   ```
+   The payment lands on the **real Clerk person**, merging with that person's client-side
+   events (and their `$initial_utm_*` campaign attribution).
+
+> **Find a customer that has the mapping:** not every customer carries `clerkUserId`.
+> Audited against live test data: **3 primary / 2 email-fallback / 4 unresolvable**. The
+> unresolvable ones are synthetic test customers (correctly dead-lettered); the fallbacks are
+> real customers created *before* the app started writing `clerkUserId`. Every customer that
+> actually has a **subscription** does carry it — so the revenue path is safe, but the email
+> fallback is **required**, not a rarely-used backup.
 
 ### Clerk (real webhooks — needs a public URL)
 Clerk can't post to `localhost`, so expose it with a tunnel:

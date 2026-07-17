@@ -1,0 +1,117 @@
+<!--
+  PostHog — GTM Custom HTML tag
+  ============================================================================
+  Paste this into GTM as: Tag type "Custom HTML", Trigger "Initialization - All Pages".
+
+  WHY GTM (and not the proxy injection in nginx-inject.conf):
+    - production's edge is CADDY, which has no `sub_filter` — it cannot rewrite a
+      response body without a custom-built binary. Proxy injection is off the table.
+    - GTM is already wired through the app (NEXT_PUBLIC_GTM_ID) and through CI in all
+      four places, so the PostHog key can live in THIS tag instead of a new env var.
+      That means: no Dockerfile change, no ci-cd.yml change, no new GitHub var.
+
+  ⚠️ PREREQUISITE — this tag does NOTHING until the CSP allows PostHog.
+     src/lib/security-headers.ts deliberately omits 'strict-dynamic', so scripts GTM
+     injects do NOT inherit the nonce and are checked against the host allowlist.
+     Required (see ../../CSP_PATCH.md):
+       script-src  += https://us-assets.i.posthog.com
+       connect-src += https://us.i.posthog.com https://us-assets.i.posthog.com
+
+  ⚠️ "Initialization - All Pages" matters. GTM's normal "All Pages" trigger fires
+     later; Initialization fires as early as GTM can. posthog-js must patch the
+     History API BEFORE Next.js hydrates, or SPA route changes are never captured.
+     This is timing-sensitive — see LIMITATIONS.md §GTM async loading.
+-->
+<script>
+  (function () {
+    // ---- config -------------------------------------------------------------
+    var POSTHOG_KEY  = 'phc_mTmueFKFuHBPXwhCB6qkbSKrpiXHKyPNv46sEqQBtAfu';
+    var POSTHOG_HOST = 'https://us.i.posthog.com';
+
+    if (window.__posthogBooted) return;   // GTM can fire a tag twice; be idempotent
+    window.__posthogBooted = true;
+
+    // ---- posthog-js loader (official snippet) --------------------------------
+    !function(t,e){var o,n,p,r;e.__SV||(window.posthog=e,e._i=[],e.init=function(i,s,a){function g(t,e){var o=e.split(".");2==o.length&&(t=t[o[0]],e=o[1]),t[e]=function(){t.push([e].concat(Array.prototype.slice.call(arguments,0)))}}(p=t.createElement("script")).type="text/javascript",p.crossOrigin="anonymous",p.async=!0,p.src=s.api_host.replace(".i.posthog.com","-assets.i.posthog.com")+"/static/array.js",(r=t.getElementsByTagName("script")[0]).parentNode.insertBefore(p,r);var u=e;for(void 0!==a?u=e[a]=[]:a="posthog",u.people=u.people||[],u.toString=function(t){var e="posthog";return"posthog"!==a&&(e+="."+a),t||(e+=" (stub)"),e},u.people.toString=function(){return u.toString(1)+".people (stub)"},o="init capture register register_once register_for_session unregister unregister_for_session getFeatureFlag getFeatureFlagPayload isFeatureEnabled reloadFeatureFlags updateEarlyAccessFeatureEnrollment getEarlyAccessFeatures on onFeatureFlags onSessionId getSurveys getActiveMatchingSurveys renderSurvey canRenderSurvey identify setPersonProperties group resetGroups setPersonPropertiesForFlags resetPersonPropertiesForFlags setGroupPropertiesForFlags resetGroupPropertiesForFlags reset get_distinct_id getGroups get_session_id get_session_replay_url alias set_config startSessionRecording stopSessionRecording sessionRecordingStarted captureException loadToolbar get_property getSessionProperty createPersonProfile opt_in_capturing opt_out_capturing has_opted_in_capturing has_opted_out_capturing clear_opt_in_out_capturing debug".split(" "),n=0;n<o.length;n++)g(u,o[n]);e._i.push([i,s,a])},e.__SV=1)}(document,window.posthog||[]);
+
+    posthog.init(POSTHOG_KEY, {
+      api_host: POSTHOG_HOST,
+
+      // The app is a Next.js SPA: route changes don't reload scripts, so plain
+      // `true` would only ever fire ONE pageview and the funnel could not be
+      // measured. 'history_change' hooks pushState/replaceState/popstate.
+      // NOTE: it compares PATHNAME only — steps that differ solely by query
+      // string (?plan=starter, ?subscription_id=) fire nothing. See LIMITATIONS.md.
+      capture_pageview: 'history_change',
+
+      // Anonymous visitors get no person profile, but posthog-js still persists
+      // their first-touch campaign params and applies them via $set_once when
+      // identify() first creates the person. This is what credits a payment made
+      // days later back to the original utm_source. Verified: scripts/verify-attribution.mjs
+      person_profiles: 'identified_only',
+    });
+
+    // ---- identify from Clerk's session cookie (no app code needed) -----------
+    // Clerk's __session is a JWT whose `sub` claim is the Clerk user id — the same
+    // id the forwarder uses as distinctId for Stripe/Clerk webhook events, so
+    // client and server events merge onto one person.
+    try {
+      var m = document.cookie.match(/(?:^|;\s*)__session=([^;]+)/);
+      if (m) {
+        var seg = m[1].split('.')[1];
+        if (seg) {
+          var b64 = seg.replace(/-/g, '+').replace(/_/g, '/');
+          while (b64.length % 4) b64 += '=';
+          var payload = JSON.parse(decodeURIComponent(escape(atob(b64))));
+          if (payload && payload.sub) posthog.identify(payload.sub);
+        }
+      }
+    } catch (e) { /* best-effort: never break the host page */ }
+
+    // ---- funnel steps we can detect from the URL alone ----------------------
+    // Routes are locale-prefixed (/en, /th, /ja, /ko, /vi, /zh), so match any 2-letter
+    // locale rather than hard-coding one.
+    //   lesson   : /[lang]/courses/[courseSlug]/video/[videoSlug]
+    //   checkout : /[lang]/billing/checkout
+    var LESSON_RE   = /^\/[a-z]{2}\/courses\/[^/]+\/video\/[^/]+/;
+    var CHECKOUT_RE = /^\/[a-z]{2}\/billing\/checkout/;
+
+    var lastFired = '';
+    function checkRoute() {
+      var path = window.location.pathname;
+      if (path === lastFired) return;        // don't re-fire on same-path replaceState
+      lastFired = path;
+      if (LESSON_RE.test(path)) {
+        posthog.capture('lesson_started', { $current_url: window.location.href });
+      } else if (CHECKOUT_RE.test(path)) {
+        // Fires on LANDING on the checkout page. Clicking "pay" has no URL change,
+        // so this is the closest observable "checkout started". See LIMITATIONS.md.
+        posthog.capture('checkout_started', { $current_url: window.location.href });
+      }
+    }
+
+    // Patch history the same way posthog-js does, so we see SPA navigations too.
+    ['pushState', 'replaceState'].forEach(function (fn) {
+      var orig = history[fn];
+      history[fn] = function () {
+        var r = orig.apply(this, arguments);
+        try { checkRoute(); } catch (e) {}
+        return r;
+      };
+    });
+    window.addEventListener('popstate', checkRoute);
+    checkRoute();   // and the initial load
+
+    // ---- NOT IMPLEMENTED: paywall_viewed -----------------------------------
+    // VideoLockedOverlay renders on the SAME url as an unlocked video and carries
+    // no stable selector (data-* = 0 hits repo-wide; Tailwind classes only), so it
+    // is not detectable from outside the app. PRD §5 C3 lists paywall_viewed as a
+    // required named event and §6.8 budgets ~2-3h for exactly this. Once the app
+    // adds data-analytics="paywall" (1 attribute), enable the block below.
+    //
+    // new MutationObserver(function () {
+    //   var el = document.querySelector('[data-analytics="paywall"]');
+    //   if (el && !el.__phSeen) { el.__phSeen = true; posthog.capture('paywall_viewed'); }
+    // }).observe(document.body, { childList: true, subtree: true });
+  })();
+</script>
