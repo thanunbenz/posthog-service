@@ -7,13 +7,14 @@ tag (`client/gtm-tag.html`) that PostHog is loaded with via GTM.
 - **Identity:** `distinctId` = Clerk user id. Stripe events resolve via `customer.metadata.clerkUserId`.
 - **Deploy:** a container behind the edge proxy at `hooks.<domain>`; PostHog itself is Cloud (US).
 
-## ⛔ Blocked on 2 one-line changes in `deeprun-frontend`
+## Remaining to go live in `deeprun-frontend`
 
-Everything client-side is dead until these land. Both are additive and both are already
-called for by the PRD (§6.5 and §5 C3) — this is not extra scope.
+The two code changes below are **now applied** on the `dev` branch (pending commit + deploy).
+Both are additive and both were already called for by the PRD (§6.5 and §5 C3) — not extra scope.
 
-**1. CSP — `src/lib/security-headers.ts`** — *without this, PostHog is blocked 100%: no
-pageviews, no UTM, no attribution. Not "degraded" — zero.*
+**1. CSP — `src/lib/security-headers.ts`** ✅ *applied.* Without it PostHog is blocked 100%:
+no pageviews, no UTM, no attribution — not "degraded", zero. Added `POSTHOG_ASSETS` to
+`script-src` and both `POSTHOG_INGEST` + `POSTHOG_ASSETS` to `connect-src`.
 
 ```diff
   script-src:  ... https://www.googletagmanager.com
@@ -22,27 +23,26 @@ pageviews, no UTM, no attribution. Not "degraded" — zero.*
 +              https://us.i.posthog.com https://us-assets.i.posthog.com
 ```
 
-Why it can't be worked around: the CSP is nonce-based and deliberately omits `strict-dynamic`
-(see the comment at `security-headers.ts:118-125` — Clerk's `modulepreload` would break under
-it). Scripts GTM injects therefore never inherit the nonce and are checked against the host
-allowlist. **Proven locally:** `scripts/verify-prod-replica.mjs` reproduces the real CSP and
-shows the block, then shows these 3 lines fixing it (0 violations).
+Why it couldn't be worked around: the CSP is nonce-based and deliberately omits `strict-dynamic`,
+so scripts GTM injects never inherit the nonce and are checked against the host allowlist.
+**Proven locally:** `scripts/verify-prod-replica.mjs` reproduces the real CSP and shows the block,
+then shows these lines fixing it (0 violations).
 
-**2. Paywall marker — `src/components/domains/learning/video-locked-overlay/video-locked-overlay.tsx:24`**
+**2. Paywall marker — `.../video-locked-overlay/video-locked-overlay.tsx`** ✅ *applied.*
+Added `data-analytics="paywall"` to the overlay root, and the `paywall_viewed` block in
+`client/gtm-tag.html` is now enabled. `VideoLockedOverlay` renders on the *same URL* as an
+unlocked video, so without this hook the funnel loses the `lesson_started → paywall_viewed`
+drop-off — the exact insight the PRD is built around.
 
-```diff
-- <div className="...">
-+ <div data-analytics="paywall" className="...">
-```
+**Still open (ops, no code):**
 
-`VideoLockedOverlay` renders on the *same URL* as an unlocked video and the repo has zero
-`data-*` hooks, so `paywall_viewed` is undetectable from outside the app. Without it the funnel
-loses the `lesson_started → paywall_viewed` drop-off — the exact insight the PRD is built around.
-
-**3. Confirm `NEXT_PUBLIC_GTM_ID` is actually set** in the prod GitHub Environment.
-`.env.example` has it commented out, so GTM may never load — which would silently disable
-everything. No new env var is needed for PostHog: the key lives in the GTM tag, so
-**no Dockerfile / ci-cd.yml / GitHub vars changes.**
+- ⬜ Commit + deploy the two `deeprun-frontend` changes above.
+- ⬜ Paste `client/gtm-tag.html` into GTM as a Custom HTML tag on the *Initialization - All Pages*
+  trigger.
+- ⬜ Confirm `NEXT_PUBLIC_GTM_ID` is set in the prod GitHub Environment (`.env.example` has it
+  commented, so GTM may never load — silently disabling everything). No new env var is needed
+  for PostHog: the key lives in the GTM tag, so **no Dockerfile / ci-cd.yml / GitHub vars changes.**
+- ⬜ Add a cookie-consent gate before non-essential tags fire (PRD §6.10 + risk §10) — not yet done.
 
 ## What needs no app change
 

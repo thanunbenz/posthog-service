@@ -102,16 +102,24 @@
     window.addEventListener('popstate', checkRoute);
     checkRoute();   // and the initial load
 
-    // ---- NOT IMPLEMENTED: paywall_viewed -----------------------------------
-    // VideoLockedOverlay renders on the SAME url as an unlocked video and carries
-    // no stable selector (data-* = 0 hits repo-wide; Tailwind classes only), so it
-    // is not detectable from outside the app. PRD §5 C3 lists paywall_viewed as a
-    // required named event and §6.8 budgets ~2-3h for exactly this. Once the app
-    // adds data-analytics="paywall" (1 attribute), enable the block below.
-    //
-    // new MutationObserver(function () {
-    //   var el = document.querySelector('[data-analytics="paywall"]');
-    //   if (el && !el.__phSeen) { el.__phSeen = true; posthog.capture('paywall_viewed'); }
-    // }).observe(document.body, { childList: true, subtree: true });
+    // ---- paywall_viewed -----------------------------------------------------
+    // VideoLockedOverlay renders on the SAME url as an unlocked video, so it can't
+    // be detected from the URL. deeprun now marks it with data-analytics="paywall"
+    // (PRD §5 C3 — video-locked-overlay.tsx). Fire once per appearance: the overlay
+    // may already be in the DOM when this runs, or mount later on an SPA nav.
+    function checkPaywall() {
+      var el = document.querySelector('[data-analytics="paywall"]');
+      if (el && !el.__phSeen) {
+        el.__phSeen = true;
+        posthog.capture('paywall_viewed', { $current_url: window.location.href });
+      }
+    }
+    function startPaywallWatch() {
+      checkPaywall();   // it may already be present on first paint
+      new MutationObserver(checkPaywall).observe(document.body, { childList: true, subtree: true });
+    }
+    // document.body may not exist yet at "Initialization - All Pages".
+    if (document.body) startPaywallWatch();
+    else window.addEventListener('DOMContentLoaded', startPaywallWatch);
   })();
 </script>
