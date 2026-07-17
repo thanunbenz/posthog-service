@@ -1,53 +1,43 @@
 # Analytics Forwarder
 
-Forwards **Clerk** and **Stripe** webhooks into **PostHog Cloud**, and ships the client-side
-tag (`client/gtm-tag.html`) that PostHog is loaded with via GTM.
+Forwards **Clerk** and **Stripe** webhooks into **PostHog Cloud**. The browser side lives in
+the app as `deeprun-frontend/public/analytics.js` — **not** a GTM tag: the app's CSP omits
+`'strict-dynamic'` (it would break Clerk), so inline scripts GTM injects are refused. See
+[client/](client/).
 
 - **Stack:** TypeScript · Express · Redis (idempotency + identity cache) · posthog-node
 - **Identity:** `distinctId` = Clerk user id. Stripe events resolve via `customer.metadata.clerkUserId`.
 - **Deploy:** a container behind the edge proxy at `hooks.<domain>`; PostHog itself is Cloud (US).
 
-## Remaining to go live in `deeprun-frontend`
+## The `deeprun-frontend` side
 
-The two code changes below are **now applied** on the `dev` branch (pending commit + deploy).
-Both are additive and both were already called for by the PRD (§6.5 and §5 C3) — not extra scope.
+All applied on `feat/posthog-analytics-hooks` (pending commit + deploy), and verified end to end
+in a real browser against the real CSP: `$pageview` ×2 across an SPA route change,
+`utm_source=youtube`, `lesson_started`, 0 violations from `/analytics.js`.
 
-**1. CSP — `src/lib/security-headers.ts`** ✅ *applied.* Without it PostHog is blocked 100%:
-no pageviews, no UTM, no attribution — not "degraded", zero. Added `POSTHOG_ASSETS` to
-`script-src` and both `POSTHOG_INGEST` + `POSTHOG_ASSETS` to `connect-src`.
-
-```diff
-  script-src:  ... https://www.googletagmanager.com
-+              https://us-assets.i.posthog.com
-  connect-src: ... https://clerk-telemetry.com
-+              https://us.i.posthog.com https://us-assets.i.posthog.com
-```
-
-Why it couldn't be worked around: the CSP is nonce-based and deliberately omits `strict-dynamic`,
-so scripts GTM injects never inherit the nonce and are checked against the host allowlist.
-**Proven locally:** `scripts/verify-prod-replica.mjs` reproduces the real CSP and shows the block,
-then shows these lines fixing it (0 violations).
-
-**2. Paywall marker — `.../video-locked-overlay/video-locked-overlay.tsx`** ✅ *applied.*
-Added `data-analytics="paywall"` to the overlay root, and the `paywall_viewed` block in
-`client/gtm-tag.html` is now enabled. `VideoLockedOverlay` renders on the *same URL* as an
-unlocked video, so without this hook the funnel loses the `lesson_started → paywall_viewed`
-drop-off — the exact insight the PRD is built around.
+| Change | Why it is load-bearing |
+|---|---|
+| `public/analytics.js` + `<script src="/analytics.js">` in `[lang]/layout.tsx` | The snippet ships as a same-origin file, **not** a GTM Custom HTML tag — GTM injects those inline, and the CSP refuses inline scripts. See [client/](client/). |
+| CSP — `src/lib/security-headers.ts` | `us-assets.i.posthog.com` in `script-src` (serves `array.js`), both hosts in `connect-src` (ingest). Without it PostHog is blocked 100% — no pageviews, no UTM, no attribution. |
+| Locale redirect — `src/proxy.ts` | `/analytics.js` excluded from the matcher; otherwise it 307s to `/en/analytics.js` and never executes. |
+| Paywall marker — `video-locked-overlay.tsx` | `data-analytics="paywall"`; the overlay renders on the *same URL* as an unlocked video, so the funnel would lose the `lesson_started → paywall_viewed` drop-off. |
+| Consent — `src/lib/consent.ts`, `consent-banner.tsx` | Analytics is opt-in (PRD §6.10 + risk §10): nothing loads until accepted. |
 
 **Still open (ops, no code):**
 
-- ⬜ Commit + deploy the two `deeprun-frontend` changes above.
-- ⬜ Paste `client/gtm-tag.html` into GTM as a Custom HTML tag on the *Initialization - All Pages*
-  trigger.
+- ⬜ Commit + deploy the `deeprun-frontend` changes.
 - ⬜ Confirm `NEXT_PUBLIC_GTM_ID` is set in the prod GitHub Environment (`.env.example` has it
-  commented, so GTM may never load — silently disabling everything). No new env var is needed
-  for PostHog: the key lives in the GTM tag, so **no Dockerfile / ci-cd.yml / GitHub vars changes.**
-- ⬜ Add a cookie-consent gate before non-essential tags fire (PRD §6.10 + risk §10) — not yet done.
+  commented). This no longer affects PostHog — only GTM's own tags.
+- ⬜ Build the funnel + dashboards in PostHog, using the **real** event names below.
 
-## What needs no app change
+## Event names (use these, not the PRD's)
 
-`page_view` (GTM) · `sign_up` (Clerk webhook) · `lesson_started` (URL `/[lang]/courses/*/video/*`) ·
-`checkout_started` (URL `/[lang]/billing/checkout`) · `subscription_started` (Stripe webhook)
+`$pageview` · `signed_up` (not `sign_up`) · `logged_in` · `lesson_started` · `paywall_viewed` ·
+`checkout_started` · `subscription_started` · `subscription_cancelled` (not `canceled`) ·
+`payment_succeeded` · `payment_refunded`
+
+Browser (`/analytics.js`): `$pageview`, `$autocapture`, `lesson_started`, `checkout_started`,
+`paywall_viewed`. Server (this service): everything else — no app change needed.
 
 ## Status
 

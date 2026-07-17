@@ -52,13 +52,17 @@ if (!KEY || !HOST) {
 const TEST_USER = `user_t1_${process.env.T1_RUN_ID || 'local'}`
 const UTM = 'utm_source=youtube&utm_medium=video&utm_campaign=preflop-series&utm_content=description-link'
 
-// --- serve a page with the REAL injected snippet -----------------------------
-// Test the artifact we actually ship: the GTM Custom HTML tag. Strip the HTML
-// wrapper + comments so it can be served as a plain .js file here.
-const snippet = fs.readFileSync(path.join(ROOT, 'client', 'gtm-tag.html'), 'utf8')
-  .replace(/<!--[\s\S]*?-->/g, '')
-  .replace(/^\s*<script>/, '')
-  .replace(/<\/script>\s*$/, '')
+// --- serve a page with the REAL shipped snippet ------------------------------
+// The snippet is a static file in the app (not a GTM Custom HTML tag — the app's
+// CSP refuses inline scripts GTM injects; see client/README.md).
+const SNIPPET_PATH =
+  process.env.ANALYTICS_SNIPPET ||
+  path.join(ROOT, '..', 'deeprun-frontend', 'public', 'analytics.js')
+if (!fs.existsSync(SNIPPET_PATH)) {
+  console.error(`snippet not found: ${SNIPPET_PATH}\nset ANALYTICS_SNIPPET=/path/to/analytics.js`)
+  process.exit(1)
+}
+const snippet = fs.readFileSync(SNIPPET_PATH, 'utf8')
   .replaceAll('phc_mTmueFKFuHBPXwhCB6qkbSKrpiXHKyPNv46sEqQBtAfu', KEY)
   .replaceAll('https://us.i.posthog.com', HOST)
 
