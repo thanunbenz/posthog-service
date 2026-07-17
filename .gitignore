@@ -16,3 +16,7 @@ Thumbs.db
 
 # test / coverage
 coverage/
+
+# test output — point-in-time evidence from a local run, not source.
+# The verify-*.mjs scripts in scripts/ are the reproducible part; keep those.
+test-logs/

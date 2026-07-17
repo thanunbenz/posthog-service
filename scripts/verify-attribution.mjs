@@ -9,9 +9,9 @@
  *
  * T2: does the injected snippet fire $pageview on SPA route changes?
  *
- * This drives the REAL client/gtm-tag.html (the tag we actually ship) in a REAL
- * browser and inspects what posthog-js puts on the wire — docs can't answer this,
- * only observation can.
+ * This drives the REAL shipped snippet (deeprun-frontend/public/analytics.js) in a
+ * REAL browser and inspects what posthog-js puts on the wire — docs can't answer
+ * this, only observation can.
  *
  * Must run HEADED: posthog-js has bot detection and silently drops every event
  * when it thinks it's automated — no error, no log, nothing on the wire.

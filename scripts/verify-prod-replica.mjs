@@ -72,9 +72,16 @@ function buildCsp(nonce, withPostHog) {
   ].join('; ')
 }
 
-const gtmTag = fs.readFileSync(path.join(ROOT, 'client', 'gtm-tag.html'), 'utf8')
-  .replace(/<!--[\s\S]*?-->/g, '')
-  .replace(/^\s*<script>/, '').replace(/<\/script>\s*$/, '')
+// The snippet ships as a static file in the app, not as a GTM Custom HTML tag —
+// T4/T5 below are exactly why (see client/README.md).
+const SNIPPET_PATH =
+  process.env.ANALYTICS_SNIPPET ||
+  path.join(ROOT, '..', 'deeprun-frontend', 'public', 'analytics.js')
+if (!fs.existsSync(SNIPPET_PATH)) {
+  console.error(`snippet not found: ${SNIPPET_PATH}\nset ANALYTICS_SNIPPET=/path/to/analytics.js`)
+  process.exit(1)
+}
+const gtmTag = fs.readFileSync(SNIPPET_PATH, 'utf8')
   .replaceAll('phc_mTmueFKFuHBPXwhCB6qkbSKrpiXHKyPNv46sEqQBtAfu', KEY)
   .replaceAll('https://us.i.posthog.com', HOST)
 

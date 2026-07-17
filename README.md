@@ -48,8 +48,10 @@ Browser (`/analytics.js`): `$pageview`, `$autocapture`, `lesson_started`, `check
 | 3 — Stripe events → payments/subscriptions (identity resolve) | ✅ done |
 | 3.5 — warm cus_→clerk cache from Stripe | ⬜ optional |
 | 4 — reliability: dead-letter queue, email fallback, flush tuning, /admin/dlq | ✅ done |
-| 5 — client autocapture via proxy injection (see [client/](client/)) | ✅ done |
-| 6 — verify against real Clerk/Stripe/PostHog | ⬜ needs keys |
+| 5 — client capture: `analytics.js` in the app + consent gate (see [client/](client/)) | ✅ done |
+| 6 — verify against real Clerk/Stripe/PostHog | ✅ done |
+| 7 — session replay + PII masking (PRD §5 C5, §10) | ⬜ not started |
+| 8 — funnel + dashboards in PostHog (PRD §5 B, C5) | ⬜ PostHog UI, needs a personal key |
 
 ## Develop (no real keys needed)
 
@@ -73,6 +75,20 @@ npm start
 docker compose up --build
 ```
 
+## Scripts
+
+| Script | What it does |
+|---|---|
+| `send-clerk.mjs <type>` | Fire a correctly Svix-signed Clerk webhook at the forwarder (`user.created`, `session.created`, …). Needs `CLERK_WEBHOOK_SECRET`; `TARGET` overrides the URL. |
+| `send-stripe.mjs <type>` | Same for a Stripe-signed webhook. Needs `STRIPE_WEBHOOK_SECRET`. |
+| `verify-attribution.mjs` | **T1–T3**: does first-touch UTM survive an anonymous visit → a return days later → a server-side conversion carrying no UTM? Drives the shipped snippet in a real browser. |
+| `verify-prod-replica.mjs` | **T4–T8**: replays production's CSP locally and proves what it blocks — this is what caught that a GTM Custom HTML tag can never boot PostHog. |
+
+Both `verify-*` scripts must run **headed**: posthog-js has bot detection and silently drops
+every event from a browser it thinks is automated — no error, nothing on the wire. They read
+the snippet from `../deeprun-frontend/public/analytics.js`; override with `ANALYTICS_SNIPPET`.
+Their output is evidence from one run, so it is not committed (`test-logs/` is ignored).
+
 ## Endpoints
 
 | Route | Purpose |
@@ -88,11 +104,14 @@ Copy `.env.example` → `.env`. Everything is optional for local dev; fill in fo
 
 | Var | Needed for |
 |---|---|
-| `POSTHOG_HOST`, `POSTHOG_PROJECT_API_KEY` | sending events to PostHog |
+| `POSTHOG_SERVER_KEY`, `POSTHOG_SERVER_HOST` | sending events to PostHog (falls back to `POSTHOG_PROJECT_API_KEY` / `POSTHOG_HOST`, then `NEXT_PUBLIC_POSTHOG_*`) |
 | `CLERK_WEBHOOK_SECRET` | verifying Clerk webhooks |
 | `STRIPE_WEBHOOK_SECRET` | verifying Stripe webhooks |
 | `STRIPE_SECRET_KEY` | `customers.retrieve` (identity resolution) |
+| `CLERK_SECRET_KEY` | optional — email fallback when a customer has no `clerkUserId` |
 | `REDIS_URL` | durable idempotency + cache (falls back to in-memory if unset) |
+| `ADMIN_TOKEN` | optional — guards `GET /admin/dlq`; unset disables the route |
+| `POSTHOG_QUERY_KEY`, `POSTHOG_PROJECT_ID` | optional — only `scripts/verify-attribution.mjs` (personal `phx_` key) |
 
 ## Design notes
 
